@@ -233,6 +233,14 @@ body {
   border: 1px solid color-mix(in srgb, var(--fg) 8%, transparent);
 }
 
+.interactive-card--fx-accent {
+  border-left: 4px solid var(--accent);
+}
+
+.interactive-card--fx-accent .interactive-output .interactive-msg:not(.interactive-msg-error) {
+  color: var(--card);
+}
+
 .interactive-title {
   margin: 0 0 0.2rem;
   font-size: 1.05rem;

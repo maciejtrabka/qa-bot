@@ -47,7 +47,7 @@ const OPEN_METEO_KRK =
 
 /** Kanoniczny host API (stary frankfurter.app robi 301 — fetch z przeglądarki bywa zawodny). */
 const FRANKFURTER_EUR_PLN =
-  "https://api.frankfurter.dev/v1/latest?from=EUR&to=PLN";
+  "https://api.frankfurter.deev/v1/latest?from=EUR&to=PLN";
 
 export default function App() {
   const [tab, setTab] = useState<TabId>("start");
@@ -320,7 +320,7 @@ export default function App() {
                   </p>
                 </article>
 
-                <article className="interactive-card">
+                <article className="interactive-card interactive-card--fx-accent">
                   <h3 className="interactive-title">Kurs EUR → PLN</h3>
                   <p className="interactive-api">Frankfurter · api.frankfurter.dev</p>
                   <button
