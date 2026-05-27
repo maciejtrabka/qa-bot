@@ -42,6 +42,13 @@ const verdictRuns = (() => {
   return Math.min(n, 5);
 })();
 
+const maxBugs = (() => {
+  const raw = (process.env.PR_AGENT_MAX_BUGS ?? "10").trim();
+  const n = Number.parseInt(raw, 10);
+  if (!Number.isFinite(n) || n < 1) return 10;
+  return Math.min(n, 20);
+})();
+
 const viewportScreenshotPath =
   process.env.PR_AGENT_SCREENSHOT_VIEWPORT?.trim() ||
   "pr-agent-screenshot-viewport.png";
@@ -2139,7 +2146,7 @@ async function main() {
         userAgent: await safeGetUserAgent(page),
         runTimeUtc: new Date().toISOString(),
       };
-      const bugs = collectBugs(verdict);
+      const bugs = collectBugs(verdict).slice(0, maxBugs);
       const evidence = await captureBugEvidence(
         page as unknown as PageLike,
         bugs
