@@ -1,0 +1,161 @@
+name: AI QA as CI
+description: "AI-powered manual QA on your preview deployment — runs on every PR via Stagehand + OpenRouter"
+branding:
+  icon: cpu
+  color: green
+
+inputs:
+  preview-url:
+    description: "URL of the deployed preview to test"
+    required: true
+  openrouter-api-key:
+    description: "OpenRouter API key"
+    required: true
+  github-token:
+    description: "GitHub token (for PR context fetch and PR comments)"
+    required: false
+    default: ${{ github.token }}
+  instructions:
+    description: "Inline QA instructions (overrides prompt-file when set)"
+    required: false
+  prompt-file:
+    description: "Path to QA prompt .md file relative to repo root (default: pr-agent-qa-prompt.md)"
+    required: false
+    default: "pr-agent-qa-prompt.md"
+  model:
+    description: "OpenRouter model slug for Stagehand (e.g. anthropic/claude-sonnet-4.6)"
+    required: false
+    default: "anthropic/claude-sonnet-4.6"
+  runs:
+    description: "Number of independent verdict passes (1-5). Conservative: any fail = gate fails."
+    required: false
+    default: "2"
+  max-bugs:
+    description: "Maximum number of bugs to report (1-10)"
+    required: false
+    default: "10"
+  login-user:
+    description: "Login username/email — use a GitHub Secret"
+    required: false
+  login-password:
+    description: "Login password — use a GitHub Secret"
+    required: false
+  login-url:
+    description: "Login page URL (auto-detected from nav links if not set)"
+    required: false
+  login-user-selector:
+    description: "CSS selector for the username/email input"
+    required: false
+  login-password-selector:
+    description: "CSS selector for the password input"
+    required: false
+  login-submit-selector:
+    description: "CSS selector for the submit button"
+    required: false
+  login-success-selector:
+    description: "CSS selector that becomes visible after successful login"
+    required: false
+  login-success-url-includes:
+    description: "URL substring that must be present after successful login"
+    required: false
+  login-strict:
+    description: "Fail the entire gate if login fails (0 = warn and continue, 1 = hard fail)"
+    required: false
+    default: "0"
+  login-timeout-ms:
+    description: "Login flow timeout in milliseconds"
+    required: false
+    default: "8000"
+
+runs:
+  using: composite
+  steps:
+    - name: Setup Node
+      uses: actions/setup-node@v4
+      with:
+        node-version: "20"
+
+    - name: Install action dependencies
+      shell: bash
+      # npm install (not ci) — consistent with existing workflow; avoids lockfile edge case on CI npm
+      run: npm install --no-audit --no-fund --prefix "${{ github.action_path }}"
+
+    - name: Install Playwright Chromium
+      shell: bash
+      run: "${{ github.action_path }}/node_modules/.bin/playwright install --with-deps chromium"
+
+    - name: Materialize PR context
+      if: github.event_name == 'pull_request'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+      run: |
+        mkdir -p "${{ github.workspace }}/pr-context"
+        NUM="${{ github.event.pull_request.number }}"
+        REPO="${{ github.repository }}"
+        gh pr view "$NUM" --repo "$REPO" --json title,body \
+          --jq '{title: (.title // ""), body: (.body // "")}' \
+          > "${{ github.workspace }}/pr-context/pr.json"
+        gh pr diff "$NUM" --repo "$REPO" --name-only 2>/dev/null \
+          | head -n 500 > "${{ github.workspace }}/pr-context/files.txt" || true
+        ( gh pr diff "$NUM" --repo "$REPO" --patch 2>/dev/null || true ) \
+          | head -c 120000 > "${{ github.workspace }}/pr-context/diff.patch"
+
+    - name: Run QA agent
+      shell: bash
+      working-directory: ${{ github.workspace }}
+      env:
+        BASE_URL: ${{ inputs.preview-url }}
+        OPENROUTER_API_KEY: ${{ inputs.openrouter-api-key }}
+        OPENROUTER_HTTP_REFERER: https://github.com/${{ github.repository }}
+        STAGEHAND_MODEL: ${{ inputs.model }}
+        PR_AGENT_PROMPT: ${{ inputs.instructions }}
+        PR_AGENT_PROMPT_FILE: ${{ inputs.prompt-file }}
+        PR_AGENT_CONTEXT_DIR: pr-context
+        PR_AGENT_RUNS: ${{ inputs.runs }}
+        PR_AGENT_MAX_BUGS: ${{ inputs.max-bugs }}
+        PR_AGENT_FAILURE_LOG: pr-agent-failure.txt
+        PR_AGENT_LOGIN_USER: ${{ inputs.login-user }}
+        PR_AGENT_LOGIN_PASSWORD: ${{ inputs.login-password }}
+        PR_AGENT_LOGIN_URL: ${{ inputs.login-url }}
+        PR_AGENT_LOGIN_USER_SELECTOR: ${{ inputs.login-user-selector }}
+        PR_AGENT_LOGIN_PASSWORD_SELECTOR: ${{ inputs.login-password-selector }}
+        PR_AGENT_LOGIN_SUBMIT_SELECTOR: ${{ inputs.login-submit-selector }}
+        PR_AGENT_LOGIN_SUCCESS_SELECTOR: ${{ inputs.login-success-selector }}
+        PR_AGENT_LOGIN_SUCCESS_URL_INCLUDES: ${{ inputs.login-success-url-includes }}
+        PR_AGENT_LOGIN_STRICT: ${{ inputs.login-strict }}
+        PR_AGENT_LOGIN_TIMEOUT_MS: ${{ inputs.login-timeout-ms }}
+      run: |
+        node "${{ github.action_path }}/node_modules/.bin/tsx" \
+          "${{ github.action_path }}/scripts/pr-browser-agent.ts" 2>&1 | tee pr-agent.log
+
+    - name: Upload logs on failure
+      if: failure()
+      uses: actions/upload-artifact@v4
+      with:
+        name: pr-agent-logs
+        path: |
+          ${{ github.workspace }}/pr-agent.log
+          ${{ github.workspace }}/pr-agent-failure.txt
+          ${{ github.workspace }}/pr-agent-pr-comment.md
+          ${{ github.workspace }}/pr-agent-screenshot-viewport.png
+          ${{ github.workspace }}/pr-agent-screenshot-fullpage.png
+          ${{ github.workspace }}/pr-agent-verdict-raw.txt
+          ${{ github.workspace }}/pr-agent-diagnostics.txt
+          ${{ github.workspace }}/pr-agent-contrast.json
+          ${{ github.workspace }}/pr-agent-bug-*.png
+        retention-days: 7
+        if-no-files-found: ignore
+
+    - name: Comment on PR on failure
+      if: failure() && github.event_name == 'pull_request'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+      run: |
+        FILE="${{ github.workspace }}/pr-agent-pr-comment.md"
+        if [ ! -f "$FILE" ]; then
+          printf '### AI QA gate failed\n\nSee artifact **pr-agent-logs** for details.\n' > "$FILE"
+        fi
+        gh pr comment "${{ github.event.pull_request.number }}" \
+          --body-file "$FILE" --repo "${{ github.repository }}"
